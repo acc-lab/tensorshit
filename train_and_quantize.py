@@ -1,5 +1,9 @@
-import tensorflow as tf
 import os
+# 1. KILL THE LAG: Disable oneDNN and force the stable Keras 2 engine
+os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
+os.environ['TF_USE_LEGACY_KERAS'] = '1'
+
+import tensorflow as tf
 
 # ==========================================
 # 1. HYPERPARAMETERS & CONFIGURATION
@@ -52,21 +56,29 @@ train_ds = train_ds.cache().shuffle(1000).prefetch(buffer_size=AUTOTUNE)
 val_ds = val_ds.cache().prefetch(buffer_size=AUTOTUNE)
 
 # ==========================================
-# 3. BUILD MOBILENETV2 (0.35 Alpha)
+# 3. BUILD A CUSTOM EDGE-NATIVE CNN
 # ==========================================
-print("\nBuilding MobileNetV2 0.35 Grayscale model...")
-base_model = tf.keras.applications.MobileNetV2(
-    input_shape=(96, 96, 1), 
-    alpha=0.35,              
-    include_top=False,       # We will add our own classification head
-    weights=None             # Train from scratch for grayscale
-)
+print("\nBuilding Custom CNN for ESP32...")
 
-# Build the final classification layers on top of MobileNet
 model = tf.keras.Sequential([
-    base_model,
-    tf.keras.layers.GlobalAveragePooling2D(),
-    tf.keras.layers.Dropout(0.2), # Helps prevent overfitting
+    # Input Layer
+    tf.keras.layers.InputLayer(input_shape=(96, 96, 1)),
+    
+    # Block 1
+    tf.keras.layers.Conv2D(16, (3, 3), activation='relu', padding='same'),
+    tf.keras.layers.MaxPooling2D(2, 2),
+    
+    # Block 2
+    tf.keras.layers.Conv2D(32, (3, 3), activation='relu', padding='same'),
+    tf.keras.layers.MaxPooling2D(2, 2),
+    
+    # Block 3
+    tf.keras.layers.Conv2D(64, (3, 3), activation='relu', padding='same'),
+    tf.keras.layers.MaxPooling2D(2, 2),
+    
+    # Classification Head
+    tf.keras.layers.Flatten(),
+    tf.keras.layers.Dropout(0.5), # Prevent memorization
     tf.keras.layers.Dense(NUM_CLASSES, activation='softmax')
 ])
 
@@ -77,13 +89,19 @@ model.compile(
 )
 
 # ==========================================
-# 4. TRAIN THE MODEL
+# 4. TRAIN THE MODEL (FAST & FINITE)
 # ==========================================
-print("\nStarting Training...")
-history = model.fit(
+print("\nStarting explicit training loop...")
+
+# Force clean, simple progress reporting instead of the heavy animated bar
+# verbose=2 prints exactly one clean line per epoch (e.g., "Epoch 1/20 - loss: ...")
+model.fit(
     train_ds,
     validation_data=val_ds,
-    epochs=EPOCHS
+    epochs=20,          # 20 epochs is more than enough for a 3-class CNN
+    verbose=2,          # Kills the animated progress bar lag entirely!
+    workers=1,          # Prevents Windows multi-threading crashes
+    use_multiprocessing=False
 )
 
 # ==========================================
