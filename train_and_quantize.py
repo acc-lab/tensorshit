@@ -19,14 +19,13 @@ print("TensorFlow Version:", tf.__version__)
 # 2. LOAD AND PREPARE THE DATA
 # ==========================================
 print("\nLoading dataset...")
-# This amazing function automatically reads your folders, resizes images to 96x96,
-# and converts them to 1-channel Grayscale.
+
 train_ds = tf.keras.utils.image_dataset_from_directory(
     DATASET_DIR,
     validation_split=0.2,
     subset="training",
     seed=123,
-    color_mode="grayscale", # Forces 1-channel
+    color_mode="grayscale",
     image_size=IMG_SIZE,
     batch_size=BATCH_SIZE
 )
@@ -41,16 +40,29 @@ val_ds = tf.keras.utils.image_dataset_from_directory(
     batch_size=BATCH_SIZE
 )
 
+# Extract metadata before transforming the dataset
 class_names = train_ds.class_names
 NUM_CLASSES = len(class_names)
 print(f"Found {NUM_CLASSES} classes: {class_names}")
 
-# Normalize pixel values from 0-255 down to 0-1 for the neural network
+# Define background removal function
+def remove_green_background(image, label):
+    # If pixel intensity > 0.8 (the bright green background), replace with random noise
+    mask = tf.cast(image > 0.8, tf.float32)
+    noise = tf.random.uniform(tf.shape(image), 0, 1)
+    image = (image * (1 - mask)) + (noise * mask)
+    return image, label
+
+# Normalize pixel values [0-255] -> [0-1]
 normalization_layer = tf.keras.layers.Rescaling(1./255)
+
+# Map Rescaling, then apply Background Removal only to training data
 train_ds = train_ds.map(lambda x, y: (normalization_layer(x), y))
+train_ds = train_ds.map(remove_green_background)
+
 val_ds = val_ds.map(lambda x, y: (normalization_layer(x), y))
 
-# Cache and prefetch for faster training
+# Cache and prefetch for performance
 AUTOTUNE = tf.data.AUTOTUNE
 train_ds = train_ds.cache().shuffle(1000).prefetch(buffer_size=AUTOTUNE)
 val_ds = val_ds.cache().prefetch(buffer_size=AUTOTUNE)
@@ -60,25 +72,34 @@ val_ds = val_ds.cache().prefetch(buffer_size=AUTOTUNE)
 # ==========================================
 print("\nBuilding Custom CNN for ESP32...")
 
+# 1. ADD THIS BLOCK: The Augmentation Pipeline
+data_augmentation = tf.keras.Sequential([
+    tf.keras.layers.RandomFlip("horizontal"), # Hand gestures are invariant to horizontal flip
+    tf.keras.layers.RandomRotation(0.1),      # Allows for slight wrist twists
+    tf.keras.layers.RandomContrast(0.2),      # Simulates different lighting/camera settings
+    tf.keras.layers.RandomZoom(0.1),          # Simulates different hand-to-camera distances
+])
+
 model = tf.keras.Sequential([
-    # Input Layer
     tf.keras.layers.InputLayer(input_shape=(96, 96, 1)),
     
-    # Block 1
+    # Force robustness to camera noise and background variance
+    tf.keras.layers.GaussianNoise(0.1), 
+    tf.keras.layers.RandomFlip("horizontal"),
+    tf.keras.layers.RandomRotation(0.1),
+    tf.keras.layers.RandomContrast(0.2),
+    
     tf.keras.layers.Conv2D(16, (3, 3), activation='relu', padding='same'),
     tf.keras.layers.MaxPooling2D(2, 2),
     
-    # Block 2
     tf.keras.layers.Conv2D(32, (3, 3), activation='relu', padding='same'),
     tf.keras.layers.MaxPooling2D(2, 2),
     
-    # Block 3
     tf.keras.layers.Conv2D(64, (3, 3), activation='relu', padding='same'),
     tf.keras.layers.MaxPooling2D(2, 2),
     
-    # Classification Head
     tf.keras.layers.Flatten(),
-    tf.keras.layers.Dropout(0.5), # Prevent memorization
+    tf.keras.layers.Dropout(0.5),
     tf.keras.layers.Dense(NUM_CLASSES, activation='softmax')
 ])
 
