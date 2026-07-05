@@ -8,7 +8,7 @@ val_ds = tf.keras.utils.image_dataset_from_directory(
 )
 
 # 2. Load the TFLite Model
-interpreter = tf.lite.Interpreter(model_path="gesture_model_int8.tflite")
+interpreter = tf.lite.Interpreter(model_path="models/gesture_model_int8.tflite")
 interpreter.allocate_tensors()
 
 # Extract the exact quantization parameters TensorFlow chose

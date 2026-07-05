@@ -280,7 +280,9 @@ for name, model_fn in models_to_test.items():
         print(f"  [Phase 2] Continuing standard training for remaining {PHASE_2_EPOCHS} epochs...")
         model.fit(train_ds, validation_data=val_clean_ds, epochs=PHASE_2_EPOCHS, verbose=0)
         
-    tflite_name = f"{name}_int8.tflite"
+    # Ensure models directory exists
+    os.makedirs("models", exist_ok=True)
+    tflite_name = f"models/{name}_int8.tflite"
     print(f"  Quantizing {name}...")
     try:
         quantize_and_save(model, tflite_name)

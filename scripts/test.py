@@ -4,7 +4,7 @@ import os
 from PIL import Image
 from rembg import remove
 
-MODEL_PATH = "gesture_model_int8.tflite"
+MODEL_PATH = "models/gesture_model_int8.tflite"
 TEST_DATA_DIR = "./new_test_data"
 IMG_SIZE = (96, 96)
 

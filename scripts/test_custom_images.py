@@ -9,7 +9,7 @@ import glob
 from PIL import Image
 
 # 1. Configuration
-MODEL_PATH = "gesture_model_int8.tflite"
+MODEL_PATH = "models/gesture_model_int8.tflite"
 # You can put your test images in a folder named 'test' or 'dataset/test'
 TEST_DIR = "dataset/test"  # If this doesn't exist, we will also check a root 'test' folder
 CLASS_NAMES = ["paper", "rock", "scissors"] # Sorted alphabetically (standard Keras folder order)
