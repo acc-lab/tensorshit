@@ -3,6 +3,7 @@ import time
 import numpy as np
 import tensorflow as tf
 from PIL import Image
+import matplotlib.pyplot as plt
 
 # Force clean execution engines
 os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
@@ -24,24 +25,59 @@ PHASE_2_EPOCHS = 40
 # ==========================================
 # 1. DATASET PREPARATION & SPLITTING
 # ==========================================
-print("Preparing datasets...")
+print("Preparing datasets (using Unicode-safe custom loader)...")
 normalization_layer = tf.keras.layers.Rescaling(1./255)
 
-# Training dataset pipeline
-raw_train_ds = tf.keras.utils.image_dataset_from_directory(
-    DATASET_DIR, validation_split=0.2, subset="training", seed=123,
-    color_mode="grayscale", image_size=IMG_SIZE, batch_size=BATCH_SIZE,
-    class_names=class_names
-)
-train_ds = raw_train_ds.map(lambda x, y: (normalization_layer(x), y))
-train_ds = train_ds.cache().shuffle(1000).prefetch(buffer_size=tf.data.AUTOTUNE)
+def load_dataset_from_directory_custom(directory):
+    x_data, y_data = [], []
+    for label_name in class_names:
+        dir_path = os.path.join(directory, label_name)
+        if not os.path.isdir(dir_path):
+            continue
+        for fname in os.listdir(dir_path):
+            if fname.lower().endswith(('.png', '.jpg', '.jpeg')):
+                img_path = os.path.join(dir_path, fname)
+                try:
+                    img = Image.open(img_path).convert('L').resize(IMG_SIZE)
+                    x_data.append(np.array(img, dtype=np.float32))
+                    y_data.append(label_map[label_name])
+                except Exception as e:
+                    print(f"Error loading image {img_path}: {e}")
+    return np.expand_dims(np.array(x_data), axis=-1), np.array(y_data, dtype=np.int32)
 
-# Validation dataset pipeline
-raw_val_ds = tf.keras.utils.image_dataset_from_directory(
-    DATASET_DIR, validation_split=0.2, subset="validation", seed=123,
-    color_mode="grayscale", image_size=IMG_SIZE, batch_size=BATCH_SIZE,
-    class_names=class_names
-)
+x_all, y_all = load_dataset_from_directory_custom(DATASET_DIR)
+
+# Shuffle with a fixed seed
+np.random.seed(123)
+indices = np.arange(len(x_all))
+np.random.shuffle(indices)
+x_all = x_all[indices]
+y_all = y_all[indices]
+
+# Split (80% train, 20% validation)
+split_idx = int(len(x_all) * 0.8)
+x_train, x_val = x_all[:split_idx], x_all[split_idx:]
+y_train, y_val = y_all[:split_idx], y_all[split_idx:]
+
+print(f"Loaded {len(x_train)} training samples and {len(x_val)} validation samples.")
+
+# Build training dataset pipeline
+raw_train_ds = tf.data.Dataset.from_tensor_slices((x_train, y_train)).batch(BATCH_SIZE)
+train_ds = raw_train_ds.map(lambda x, y: (normalization_layer(x), y))
+
+# Data augmentation sequential model
+data_augmentation = tf.keras.Sequential([
+    tf.keras.layers.RandomRotation(factor=0.03, fill_mode="reflect"),
+    tf.keras.layers.RandomTranslation(height_factor=0.05, width_factor=0.05, fill_mode="reflect"),
+    tf.keras.layers.RandomZoom(height_factor=0.05, width_factor=0.05, fill_mode="reflect"),
+])
+
+train_ds = train_ds.cache().shuffle(1000)
+train_ds = train_ds.map(lambda x, y: (data_augmentation(x, training=True), y), num_parallel_calls=tf.data.AUTOTUNE)
+train_ds = train_ds.prefetch(buffer_size=tf.data.AUTOTUNE)
+
+# Build validation dataset pipeline
+raw_val_ds = tf.data.Dataset.from_tensor_slices((x_val, y_val)).batch(BATCH_SIZE)
 val_clean_ds = raw_val_ds.map(lambda x, y: (normalization_layer(x), y)).cache().prefetch(buffer_size=tf.data.AUTOTUNE)
 
 def load_real_life_data():
@@ -255,7 +291,7 @@ for name, model_fn in models_to_test.items():
         loss='sparse_categorical_crossentropy',
         metrics=['accuracy']
     )
-    model.fit(train_ds, validation_data=val_clean_ds, epochs=PHASE_1_EPOCHS, verbose=0)
+    h1 = model.fit(train_ds, validation_data=val_clean_ds, epochs=PHASE_1_EPOCHS, verbose=0)
     
     # PHASE 2: True Fine-Tuning or Continuation
     if base_model is not None:
@@ -274,15 +310,27 @@ for name, model_fn in models_to_test.items():
             metrics=['accuracy']
         )
         print(f"  [Phase 2] Fine-tuning for remaining {PHASE_2_EPOCHS} epochs...")
-        model.fit(train_ds, validation_data=val_clean_ds, epochs=PHASE_2_EPOCHS, verbose=0)
+        h2 = model.fit(train_ds, validation_data=val_clean_ds, epochs=PHASE_2_EPOCHS, verbose=0)
     else:
         # Custom models do not need recompiling, just continue training seamlessly
         print(f"  [Phase 2] Continuing standard training for remaining {PHASE_2_EPOCHS} epochs...")
-        model.fit(train_ds, validation_data=val_clean_ds, epochs=PHASE_2_EPOCHS, verbose=0)
+        h2 = model.fit(train_ds, validation_data=val_clean_ds, epochs=PHASE_2_EPOCHS, verbose=0)
         
     # Ensure models directory exists
     os.makedirs("models", exist_ok=True)
     tflite_name = f"models/{name}_int8.tflite"
+    tflite_float_name = f"models/{name}_float32.tflite"
+    
+    print(f"  Saving float32 TFLite model for {name}...")
+    try:
+        converter_float = tf.lite.TFLiteConverter.from_keras_model(model)
+        tflite_float_model = converter_float.convert()
+        with open(tflite_float_name, 'wb') as f:
+            f.write(tflite_float_model)
+        print(f"  Float32 TFLite model saved at {tflite_float_name}")
+    except Exception as e:
+        print(f"  Failed to save float32 model for {name}: {e}")
+        
     print(f"  Quantizing {name}...")
     try:
         quantize_and_save(model, tflite_name)
@@ -294,6 +342,51 @@ for name, model_fn in models_to_test.items():
     except Exception as e:
         acc_clean, acc_real, latency, size = "ERR", "ERR", "ERR", "ERR"
         print(f"  Failed to process {name}: {e}")
+        
+    # Plotting training curves with dual y-axis
+    try:
+        loss = h1.history['loss'] + h2.history['loss']
+        val_loss = h1.history['val_loss'] + h2.history['val_loss']
+        acc = h1.history['accuracy'] + h2.history['accuracy']
+        val_acc = h1.history['val_accuracy'] + h2.history['val_accuracy']
+        
+        os.makedirs("plots", exist_ok=True)
+        fig, ax1 = plt.subplots(figsize=(8, 5))
+        
+        # Plot Loss (Left Axis)
+        color_loss = 'tab:red'
+        ax1.set_xlabel('Epoch')
+        ax1.set_ylabel('Loss', color=color_loss)
+        line1 = ax1.plot(loss, color='tab:red', linestyle='-', label='Train Loss')
+        line2 = ax1.plot(val_loss, color='coral', linestyle='--', label='Val Loss')
+        ax1.tick_params(axis='y', labelcolor=color_loss)
+        ax1.grid(True)
+        
+        # Plot Accuracy (Right Axis)
+        ax2 = ax1.twinx()
+        color_acc = 'tab:blue'
+        ax2.set_ylabel('Accuracy', color=color_acc)
+        line3 = ax2.plot(acc, color='tab:blue', linestyle='-', label='Train Acc')
+        line4 = ax2.plot(val_acc, color='skyblue', linestyle='--', label='Val Acc')
+        ax2.tick_params(axis='y', labelcolor=color_acc)
+        
+        # Phase 2 start vertical line
+        v_line = ax1.axvline(x=PHASE_1_EPOCHS - 1, color='gray', linestyle=':', label='Phase 2 Start')
+        
+        # Combined Legends
+        lines = line1 + line2 + line3 + line4 + [v_line]
+        labels = [l.get_label() for l in lines]
+        ax1.legend(lines, labels, loc='upper left')
+        
+        plt.title(f'{name} - Training Curves')
+        plt.tight_layout()
+        
+        plot_path = f"plots/{name}_training_curves.png"
+        plt.savefig(plot_path)
+        plt.close()
+        print(f"  Saved dual-axis training curves to {plot_path}")
+    except Exception as e:
+        print(f"  Failed to plot training curves for {name}: {e}")
     
     results[name] = {
         "Clean Acc": acc_clean,
