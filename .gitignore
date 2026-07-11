@@ -1,0 +1,6 @@
+# Ignore the nested git repository clean_repo
+clean_repo/
+
+# Python ignore files
+__pycache__/
+*.pyc
